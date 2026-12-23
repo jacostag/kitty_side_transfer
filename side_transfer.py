@@ -63,10 +63,19 @@ def handle_result(args: list[str], answer: str, target_window_id: int, boss: Any
         if reported:
             remote_cwd = reported
 
+    control_path: str | None = None
+    fg_procs = getattr(getattr(window, 'child', None), 'foreground_processes', ())
+    for proc in sorted(fg_procs, key=lambda p: p.get('pid', 0), reverse=True):
+        candidate = side_transfer_core.extract_control_path(proc.get('cmdline') or ())
+        if candidate:
+            control_path = candidate
+            break
+
     payload = json.dumps({
         'kssh_argv': kssh_argv,
         'local_cwd': local_cwd,
         'remote_cwd': remote_cwd,
+        'control_path': control_path,
     })
     boss.call_remote_control(
         window,
