@@ -1,0 +1,19 @@
+# Local agent & OpenSpec files
+.agents/
+openspec/
+AGENTS.md
+BOOTSTRAP.md
+
+# Graphify local AST output
+graphify-out/
+*.graphify.json
+
+# OS / Editor
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Python
+__pycache__/
+*.pyc
