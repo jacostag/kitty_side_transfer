@@ -16,6 +16,10 @@ A kitty kitten that opens an overlay on a `kitten ssh` window so you can browse 
 | --- | --- |
 | ![Transfer confirmation screenshot](assets/screenshots/confirm-transfer.png) | ![Local browse screenshot](assets/screenshots/local-browse.png) |
 
+| On-Demand File Peek (`Ctrl-P`) |
+| --- |
+| ![File peek screenshot](assets/screenshots/peek-file.png) |
+
 ## Requirements
 
 - Linux (macOS best-effort; see Limitations), kitty ≥ 0.51
@@ -57,6 +61,19 @@ kitty-side-transfer-setup
 ```
 
 *(You can also download `kitty-side-transfer.rb` directly from the release assets.)*
+
+### Nix (flake)
+
+```bash
+nix profile install github:jacostag/kitty_side_transfer
+kitty-side-transfer-setup
+```
+
+Or run the setup helper directly:
+
+```bash
+nix run github:jacostag/kitty_side_transfer
+```
 
 ### Portable `.tar.gz`
 
