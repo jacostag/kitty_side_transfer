@@ -1,7 +1,7 @@
 class KittySideTransfer < Formula
   desc "Kitty kitten overlay for browsing and transferring files over kitten ssh with fzf"
   homepage "https://github.com/jacostag/kitty_side_transfer"
-  url "https://github.com/jacostag/kitty_side_transfer/releases/download/v0.1.0/kitty-side-transfer-0.1.0.tar.gz"
+  url "https://github.com/jacostag/kitty_side_transfer/releases/download/v0.2.0/kitty-side-transfer-0.2.0.tar.gz"
   sha256 "REPLACE_ON_RELEASE"
   license "GPL-3.0-or-later"
 

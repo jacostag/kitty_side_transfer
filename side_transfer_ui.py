@@ -24,13 +24,19 @@ from side_transfer_core import (
     filter_entries,
     format_entry_row,
     format_preview_lines,
+    format_total_size,
     join_remote,
     local_listing,
+    next_sort_mode,
+    osc52_copy,
     parse_fzf_output,
     parse_listing,
     remote_cmd,
+    shorten_home,
+    sort_entries,
     transfer_cmd,
     validate_mkdir_name,
+    validate_rename_name,
 )
 
 
@@ -89,14 +95,17 @@ def _prompt_line(prompt: str) -> str | None:
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
-def _confirm_transfer(direction: str, srcs: list[str], dest: str, cmd: list[str]) -> bool:
+def _confirm_transfer(
+    direction: str, srcs: list[str], dest: str, cmd: list[str], total_size: str | None = None
+) -> bool:
     label = 'Download (remote -> local)' if direction == 'download' else 'Upload (local -> remote)'
     dest_display = dest if dest.endswith('/') else f'{dest}/'
+    sz_note = f', {total_size}' if total_size else ''
     if len(srcs) == 1:
-        src_block = f'  Source:      {srcs[0]}\n'
+        src_block = f'  Source (1{sz_note}):  {srcs[0]}\n'
     else:
         items = '\n'.join(f'    - {s}' for s in srcs)
-        src_block = f'  Sources ({len(srcs)}):\n{items}\n'
+        src_block = f'  Sources ({len(srcs)}{sz_note}):\n{items}\n'
     sys.stderr.write(
         f'\n{label}\n'
         f'{src_block}'
@@ -105,6 +114,41 @@ def _confirm_transfer(direction: str, srcs: list[str], dest: str, cmd: list[str]
     )
     answer = _prompt_line('Proceed? [y/N] ')
     return answer is not None and answer.strip().lower() in ('y', 'yes')
+
+
+def _peek_item(
+    side: str,
+    cwd: str,
+    label: str,
+    kssh_argv: list[str],
+    control_path: str | None,
+) -> str:
+    if label == '..':
+        return 'Parent directory (..)'
+    if label.endswith('/'):
+        return f'Directory: {label}\n(Press Enter to open it.)'
+    if side == 'local':
+        target = os.path.join(cwd, label)
+        try:
+            with open(target, 'rb') as fh:
+                raw = fh.read(32768)
+        except OSError as err:
+            return f'Error reading {label}: {err}'
+        if b'\x00' in raw:
+            return f'Binary file: {label} ({len(raw)}+ bytes read)'
+        lines = raw.decode('utf-8', errors='replace').splitlines()[:80]
+        return '\n'.join(lines) or '(empty file)'
+    target = join_remote(cwd, label)
+    ok, out, err = _remote_run(
+        kssh_argv,
+        ['sh', '-c', 'head -c 32768 -- "$1" | head -n 80', '_', target],
+        control_path=control_path,
+    )
+    if not ok:
+        return f'Error reading {label}: {err or target}'
+    if '\x00' in out:
+        return f'Binary file: {label}'
+    return out.rstrip('\n') or '(empty file)'
 
 
 def _remote_run(
@@ -149,16 +193,21 @@ def _write_preview(preview_path: str, content: str) -> None:
 def _run_fzf(
     entries: list[Entry],
     side: str,
-    cwd: str,
-    other_cwd: str,
+    cwd_display: str,
+    other_display: str,
     preview_path: str,
     show_hidden: bool,
+    sort_mode: str,
+    status_msg: str,
 ) -> tuple[str, list[str], bool]:
     other = 'local' if side == 'remote' else 'remote'
     hidden_state = 'on' if show_hidden else 'off'
+    badge = '\x1b[35;1m[REMOTE]\x1b[0m' if side == 'remote' else '\x1b[32;1m[LOCAL]\x1b[0m'
+    status_line = f'  |  \x1b[33m{status_msg}\x1b[0m' if status_msg else ''
     header = (
-        f'[{side.upper()}] {cwd}  ->  {other}: {other_cwd}  (hidden: {hidden_state})\n'
-        'Enter: open/send | Tab: mark | Ctrl-O: side | Ctrl-T: send | Ctrl-N: mkdir | Alt-.: hidden | Esc: quit'
+        f'{badge} {cwd_display}  ->  {other}: {other_display}  (hidden: {hidden_state}, sort: {sort_mode}){status_line}\n'
+        'Enter: open/send | Tab: mark | ^O: side | ^T: send | ^Y: cmd | ^S: sort | ^P: peek\n'
+        '^N: mkdir | ^R: rename | ^D: delete | ^G: home | ^B: back | Alt-.: hidden | Esc: quit'
     )
     data = '\n'.join(format_entry_row(e) for e in entries) + ('\n' if entries else '')
     bind_enter = (
@@ -169,17 +218,18 @@ def _run_fzf(
     proc = subprocess.run(
         [
             'fzf',
+            '--ansi',
             '--multi',
             '--sync',
             '--layout=reverse',
             f'--delimiter={ROW_DELIM}',
             '--with-nth=2',
-            '--expect=ctrl-o,ctrl-t,ctrl-n,alt-.,esc',
+            '--expect=ctrl-o,ctrl-t,ctrl-n,ctrl-s,ctrl-p,ctrl-r,ctrl-d,ctrl-g,ctrl-b,ctrl-y,alt-.,esc',
             f'--bind={bind_enter}',
             '--preview',
             f'cat -- {shlex.quote(preview_path)}',
             '--preview-label',
-            f' {other.upper()}: {other_cwd} ',
+            f' {other.upper()}: {other_display} ',
             '--preview-window',
             'right:45%,<80(down:35%)',
             '--header',
@@ -218,10 +268,14 @@ def _remote_error_action(err: str, has_prev: bool) -> str:
 def run_overlay(payload: dict[str, Any]) -> int:
     kssh_argv = payload['kssh_argv']
     control_path: str | None = payload.get('control_path') or None
-    local_cwd = os.path.abspath(payload.get('local_cwd') or os.path.expanduser('~'))
+    local_home = os.path.expanduser('~')
+    remote_home: str | None = None
+    local_cwd = os.path.abspath(payload.get('local_cwd') or local_home)
     remote_cwd = payload.get('remote_cwd') or '~'
     side = 'remote'
     show_hidden = False
+    sort_mode = 'name'
+    status_msg = ''
     prev_remote_cwd: str | None = None
     prev_local_cwd: str | None = None
     remote_entries: list[Entry] | None = None
@@ -242,6 +296,7 @@ def run_overlay(payload: dict[str, Any]) -> int:
                             side = 'local'
                             continue
                         return 1
+                    remote_home = home
                     remote_cwd = home
                 if remote_entries is None:
                     entries, err = _list_remote(kssh_argv, remote_cwd, control_path)
@@ -260,29 +315,31 @@ def run_overlay(payload: dict[str, Any]) -> int:
                         return 1
                     remote_entries = entries
 
+                local_display = shorten_home(local_cwd, local_home)
+                remote_display = shorten_home(remote_cwd, remote_home)
                 if local_entries is None:
                     try:
                         local_entries = local_listing(local_cwd)
                     except OSError as err:
-                        _write_preview(preview_path, f'LOCAL: {local_cwd}\n(error: {err})')
+                        _write_preview(preview_path, f'LOCAL: {local_display}\n(error: {err})')
                     else:
                         _write_preview(
                             preview_path,
                             format_preview_lines(
-                                filter_entries(local_entries, show_hidden),
-                                f'LOCAL: {local_cwd}',
+                                sort_entries(filter_entries(local_entries, show_hidden), sort_mode),
+                                f'LOCAL: {local_display}',
                             ),
                         )
                 else:
                     _write_preview(
                         preview_path,
                         format_preview_lines(
-                            filter_entries(local_entries, show_hidden),
-                            f'LOCAL: {local_cwd}',
+                            sort_entries(filter_entries(local_entries, show_hidden), sort_mode),
+                            f'LOCAL: {local_display}',
                         ),
                     )
-                cur_entries = filter_entries(remote_entries, show_hidden)
-                cur_cwd, other_cwd = remote_cwd, local_cwd
+                cur_entries = sort_entries(filter_entries(remote_entries, show_hidden), sort_mode)
+                cur_cwd, cur_display, other_display = remote_cwd, remote_display, local_display
             else:
                 if local_entries is None:
                     try:
@@ -298,36 +355,39 @@ def run_overlay(payload: dict[str, Any]) -> int:
                             continue
                         return 1
 
+                local_display = shorten_home(local_cwd, local_home)
+                remote_display = shorten_home(remote_cwd, remote_home)
                 if remote_entries is None and remote_cwd.startswith('/'):
                     fetched, err = _list_remote(kssh_argv, remote_cwd, control_path)
                     if fetched is None:
-                        _write_preview(preview_path, f'REMOTE: {remote_cwd}\n(error: {err})')
+                        _write_preview(preview_path, f'REMOTE: {remote_display}\n(error: {err})')
                     else:
                         remote_entries = fetched
                         _write_preview(
                             preview_path,
                             format_preview_lines(
-                                filter_entries(remote_entries, show_hidden),
-                                f'REMOTE: {remote_cwd}',
+                                sort_entries(filter_entries(remote_entries, show_hidden), sort_mode),
+                                f'REMOTE: {remote_display}',
                             ),
                         )
                 elif remote_entries is not None:
                     _write_preview(
                         preview_path,
                         format_preview_lines(
-                            filter_entries(remote_entries, show_hidden),
-                            f'REMOTE: {remote_cwd}',
+                            sort_entries(filter_entries(remote_entries, show_hidden), sort_mode),
+                            f'REMOTE: {remote_display}',
                         ),
                     )
                 else:
-                    _write_preview(preview_path, f'REMOTE: {remote_cwd}\n(switch to load)')
+                    _write_preview(preview_path, f'REMOTE: {remote_display}\n(switch to load)')
 
-                cur_entries = filter_entries(local_entries, show_hidden)
-                cur_cwd, other_cwd = local_cwd, remote_cwd
+                cur_entries = sort_entries(filter_entries(local_entries, show_hidden), sort_mode)
+                cur_cwd, cur_display, other_display = local_cwd, local_display, remote_display
 
             key, labels, was_marked = _run_fzf(
-                cur_entries, side, cur_cwd, other_cwd, preview_path, show_hidden
+                cur_entries, side, cur_display, other_display, preview_path, show_hidden, sort_mode, status_msg
             )
+            status_msg = ''
             if key in ('', 'esc'):
                 return 0
             if key == 'ctrl-o':
@@ -336,8 +396,128 @@ def run_overlay(payload: dict[str, Any]) -> int:
             if key == 'alt-.':
                 show_hidden = not show_hidden
                 continue
+            if key == 'ctrl-s':
+                sort_mode = next_sort_mode(sort_mode)
+                status_msg = f'Sort: {sort_mode}'
+                continue
+            if key == 'ctrl-g':
+                if side == 'local':
+                    if local_cwd != local_home:
+                        prev_local_cwd = local_cwd
+                        local_cwd = local_home
+                        local_entries = None
+                else:
+                    if remote_home is None:
+                        home, err = _resolve_remote_home(kssh_argv, control_path)
+                        if home is None:
+                            status_msg = f'Home error: {err}'
+                            continue
+                        remote_home = home
+                    if remote_cwd != remote_home:
+                        prev_remote_cwd = remote_cwd
+                        remote_cwd = remote_home
+                        remote_entries = None
+                continue
+            if key == 'ctrl-b':
+                if side == 'local' and prev_local_cwd is not None:
+                    local_cwd, prev_local_cwd = prev_local_cwd, local_cwd
+                    local_entries = None
+                elif side == 'remote' and prev_remote_cwd is not None:
+                    remote_cwd, prev_remote_cwd = prev_remote_cwd, remote_cwd
+                    remote_entries = None
+                else:
+                    status_msg = 'No previous directory'
+                continue
+            if key == 'ctrl-p':
+                if not labels:
+                    continue
+                content = _peek_item(side, cur_cwd, labels[0], kssh_argv, control_path)
+                sys.stderr.write(f'\n--- {labels[0]} ---\n{content}\n')
+                sys.stderr.flush()
+                _wait_for_key('Press any key to return...')
+                continue
+            if key == 'ctrl-r':
+                if not labels or labels[0] == '..':
+                    continue
+                old_name = labels[0].rstrip('/')
+                raw_new = _prompt_line(f'Rename "{old_name}" to: ')
+                if raw_new is None:
+                    continue
+                try:
+                    new_name = validate_rename_name(raw_new)
+                except ValueError as err:
+                    sys.stderr.write(f'Invalid name: {err}\n')
+                    sys.stderr.flush()
+                    _wait_for_key()
+                    continue
+                if side == 'local':
+                    try:
+                        os.rename(os.path.join(local_cwd, old_name), os.path.join(local_cwd, new_name))
+                    except OSError as err:
+                        sys.stderr.write(f'Rename failed: {err}\n')
+                        sys.stderr.flush()
+                        _wait_for_key()
+                        continue
+                    local_entries = None
+                else:
+                    src = join_remote(remote_cwd, old_name)
+                    dst = join_remote(remote_cwd, new_name)
+                    ok, _, err = _remote_run(kssh_argv, ['mv', '-n', '--', src, dst], control_path)
+                    if not ok:
+                        sys.stderr.write(f'Remote rename failed: {err or dst}\n')
+                        sys.stderr.flush()
+                        _wait_for_key()
+                        continue
+                    remote_entries = None
+                status_msg = f'Renamed {old_name} -> {new_name}'
+                continue
+            if key == 'ctrl-d':
+                targets = [item for item in labels if item != '..']
+                if not targets:
+                    continue
+                has_dir = any(t.endswith('/') for t in targets)
+                require_word = len(targets) > 1 or has_dir
+                if side == 'local' and len(targets) == 1 and targets[0].endswith('/'):
+                    try:
+                        require_word = bool(os.listdir(os.path.join(local_cwd, targets[0].rstrip('/'))))
+                    except OSError:
+                        require_word = True
+                items_str = ', '.join(targets)
+                if require_word:
+                    ans = _prompt_line(f'Delete ({len(targets)}) {items_str} on {side}? Type DELETE to confirm: ')
+                    if ans != 'DELETE':
+                        continue
+                else:
+                    ans = _prompt_line(f'Delete {items_str} on {side}? [y/N] ')
+                    if ans is None or ans.strip().lower() not in ('y', 'yes'):
+                        continue
+                if side == 'local':
+                    import shutil as _shutil
+                    for item in targets:
+                        path = os.path.join(local_cwd, item.rstrip('/'))
+                        try:
+                            if os.path.isdir(path) and not os.path.islink(path):
+                                _shutil.rmtree(path)
+                            else:
+                                os.unlink(path)
+                        except OSError as err:
+                            sys.stderr.write(f'Delete failed ({item}): {err}\n')
+                            sys.stderr.flush()
+                            _wait_for_key()
+                    local_entries = None
+                else:
+                    paths = [join_remote(remote_cwd, item) for item in targets]
+                    ok, _, err = _remote_run(kssh_argv, ['rm', '-rf', '--', *paths], control_path)
+                    if not ok:
+                        sys.stderr.write(f'Remote delete failed: {err}\n')
+                        sys.stderr.flush()
+                        _wait_for_key()
+                        continue
+                    remote_entries = None
+                status_msg = f'Deleted {len(targets)} item(s) on {side}'
+                continue
             if key == 'ctrl-n':
-                raw_name = _prompt_line(f'New {side} directory (relative to {cur_cwd}): ')
+                raw_name = _prompt_line(f'New {side} directory (relative to {cur_display}): ')
                 if raw_name is None:
                     continue
                 try:
@@ -365,6 +545,7 @@ def run_overlay(payload: dict[str, Any]) -> int:
                             sys.stderr.flush()
                             _wait_for_key()
                             continue
+                        remote_home = home
                         remote_cwd = home
                     target = join_remote(remote_cwd, rel)
                     ok, _, err = _remote_run(
@@ -376,6 +557,7 @@ def run_overlay(payload: dict[str, Any]) -> int:
                         _wait_for_key()
                         continue
                     remote_entries = None
+                status_msg = f'Created {rel}/'
                 continue
 
             selected_for_transfer: list[str] | None = None
@@ -407,7 +589,7 @@ def run_overlay(payload: dict[str, Any]) -> int:
                     selected_for_transfer = [sel]
                 else:
                     selected_for_transfer = [item for item in labels if item != '..']
-            elif key == 'ctrl-t':
+            elif key in ('ctrl-t', 'ctrl-y'):
                 selected_for_transfer = [item for item in labels if item != '..']
 
             if not selected_for_transfer:
@@ -426,6 +608,7 @@ def run_overlay(payload: dict[str, Any]) -> int:
                         sys.stderr.flush()
                         _wait_for_key()
                         continue
+                    remote_home = home
                     remote_cwd = home
                 base_local = os.path.abspath(local_cwd)
                 srcs = [
@@ -435,15 +618,27 @@ def run_overlay(payload: dict[str, Any]) -> int:
                 dest = remote_cwd
 
             cmd = transfer_cmd(kssh_argv, direction, srcs, dest)
-            if not _confirm_transfer(direction, srcs, dest, cmd):
+            if key == 'ctrl-y':
+                cmd_str = shlex.join(cmd)
+                sys.stderr.write(f'{osc52_copy(cmd_str)}\nDry-run command (copied via OSC 52):\n  {cmd_str}\n')
+                sys.stderr.flush()
+                _wait_for_key('Press any key to return...')
+                status_msg = 'Copied dry-run command'
+                continue
+
+            entry_map = {e.label: e for e in cur_entries}
+            total_size = format_total_size([entry_map[item] for item in selected_for_transfer if item in entry_map])
+            if not _confirm_transfer(direction, srcs, dest, cmd, total_size=total_size):
                 continue
 
             proc = subprocess.run(cmd)
             if proc.returncode == 0:
                 if direction == 'download':
                     local_entries = None
+                    status_msg = f'Transferred {len(selected_for_transfer)} item(s) -> local'
                 else:
                     remote_entries = None
+                    status_msg = f'Transferred {len(selected_for_transfer)} item(s) -> remote'
                 continue
             if proc.returncode == 127:
                 sys.stderr.write(

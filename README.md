@@ -92,7 +92,13 @@ Focus a window running `kitten ssh` and press your mapped key (`kitty_mod+y` in 
 - `Tab` / `Shift-Tab`: mark or unmark items for multi-select transfer
 - `Ctrl-O`: switch between remote and local (each side keeps its last directory)
 - `Ctrl-T`: transfer the marked items (or highlighted item) to the other side's current directory (download when browsing remote, upload when browsing local)
+- `Ctrl-Y`: print the exact dry-run `kitten ssh -t ... kitten transfer ...` command and copy it via OSC 52
+- `Ctrl-S`: cycle sort order (`name` → `size` → `mtime`) using cached metadata
+- `Ctrl-P`: peek at the highlighted file (up to 80 lines / 32 KB, binary-safe) on demand
 - `Ctrl-N`: create a relative directory (`mkdir -p`) on the active side
+- `Ctrl-R`: rename the highlighted item on the active side
+- `Ctrl-D`: delete marked/highlighted item(s) (`y/N` for a single file/empty dir; type `DELETE` for multiple items or non-empty dirs)
+- `Ctrl-G` / `Ctrl-B`: jump to home (`~`) or back to the previous directory on the active side
 - `Alt-.`: toggle hidden dotfiles on both active and preview panes (served from cache)
 - `Esc` / `Ctrl-C`: close the overlay
 
@@ -119,8 +125,8 @@ vhs assets/demo.tape
 - Falls back to remote `~` when the remote shell is not at a prompt or OSC 7 has not reported a directory.
 - Preview pane shows the other side's cached directory listing (not remote file contents on cursor move).
 - Filenames containing newlines are not supported.
-- No queue, resume, recursive search, rename, delete, or move operations.
-- Linux primary, kitty ≥ 0.51. On macOS (best-effort), local working directory detection falls back to `~` because `/proc/<pid>/cwd` is Linux-only.
+- No queue, resume, recursive search, or move operations.
+- Linux primary, kitty ≥ 0.51. On macOS (best-effort), local working directory detection falls back to `lsof` (then `~`) because `/proc/<pid>/cwd` is Linux-only.
 
 ## License
 
