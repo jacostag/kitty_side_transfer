@@ -2,6 +2,8 @@
 
 import json
 import os
+import subprocess
+import sys
 from typing import Any
 
 from kittens.tui.handler import result_handler
@@ -55,7 +57,19 @@ def handle_result(args: list[str], answer: str, target_window_id: int, boss: Any
             if os.path.isdir(candidate):
                 local_cwd = candidate
         except OSError:
-            pass
+            if sys.platform == 'darwin':
+                try:
+                    out = subprocess.check_output(
+                        ('lsof', '-a', '-p', str(pid), '-d', 'cwd', '-Fn'),
+                        stderr=subprocess.DEVNULL,
+                        text=True,
+                    )
+                    for line in out.splitlines():
+                        if line.startswith('n') and os.path.isdir(line[1:]):
+                            local_cwd = line[1:]
+                            break
+                except (OSError, subprocess.SubprocessError):
+                    pass
 
     remote_cwd = '~'
     if window.at_prompt and window.screen.last_reported_cwd:

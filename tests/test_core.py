@@ -197,10 +197,12 @@ class TestFormattingAndValidation(unittest.TestCase):
 
     def test_format_entry_row_and_preview(self) -> None:
         row = format_entry_row(Entry('notes.txt', False, 1500))
-        self.assertEqual(row, f'notes.txt{ROW_DELIM}  1.5K  notes.txt')
+        self.assertEqual(row, f'notes.txt{ROW_DELIM}\x1b[2m  1.5K\x1b[0m  notes.txt')
+        dir_row = format_entry_row(Entry('docs', True))
+        self.assertEqual(dir_row, f'docs/{ROW_DELIM}\x1b[2m     -\x1b[0m  \x1b[36mdocs/\x1b[0m')
         self.assertEqual(
             format_preview_lines([Entry('..', True), Entry('a.txt', False, 42)], 'LOCAL: /tmp'),
-            'LOCAL: /tmp\n     -  ..\n   42B  a.txt',
+            'LOCAL: /tmp\n\x1b[2m     -\x1b[0m  ..\n\x1b[2m   42B\x1b[0m  a.txt',
         )
         self.assertEqual(format_preview_lines([], 'LOCAL: /tmp'), 'LOCAL: /tmp\n(empty)')
 
@@ -273,18 +275,20 @@ class TestListings(unittest.TestCase):
                 fh.write(b'hello')
             os.symlink(sub, os.path.join(tmp, 'dir_link'))
             os.symlink(os.path.join(tmp, 'missing'), os.path.join(tmp, 'broken'))
+            listed = local_listing(tmp)
             self.assertEqual(
-                local_listing(tmp),
+                [(e.name, e.is_dir, e.size) for e in listed],
                 [
-                    Entry('..', True, None),
-                    Entry('aaa', True, None),
-                    Entry('dir_link', True, None),
-                    Entry('Sub', True, None),
-                    Entry('.hidden', False, 0),
-                    Entry('broken', False, None),
-                    Entry('file.txt', False, 5),
+                    ('..', True, None),
+                    ('aaa', True, None),
+                    ('dir_link', True, None),
+                    ('Sub', True, None),
+                    ('.hidden', False, 0),
+                    ('broken', False, None),
+                    ('file.txt', False, 5),
                 ],
             )
+            self.assertIsInstance(listed[-1].mtime, int)
             empty = os.path.join(tmp, 'aaa')
             self.assertEqual(local_listing(empty), [Entry('..', True)])
         self.assertNotIn(Entry('..', True), local_listing('/'))
@@ -327,6 +331,60 @@ class TestFzfOutput(unittest.TestCase):
         self.assertEqual(parse_fzf_output('alt-.\n'), ('alt-.', [], False))
         self.assertEqual(parse_fzf_output('esc\nitem\n'), ('esc', ['item'], False))
         self.assertEqual(parse_fzf_output(''), ('', [], False))
+
+
+class TestV020Helpers(unittest.TestCase):
+    def test_shorten_home(self) -> None:
+        from side_transfer_core import shorten_home
+
+        self.assertEqual(shorten_home('/home/alice', '/home/alice'), '~')
+        self.assertEqual(shorten_home('/home/alice/docs', '/home/alice'), '~/docs')
+        self.assertEqual(shorten_home('/home/alice2/docs', '/home/alice'), '/home/alice2/docs')
+        self.assertEqual(shorten_home('/tmp/x', '/home/alice'), '/tmp/x')
+        self.assertEqual(shorten_home('/tmp/x', None), '/tmp/x')
+
+    def test_format_total_size(self) -> None:
+        from side_transfer_core import format_total_size
+
+        self.assertIsNone(format_total_size([Entry('d', True, None)]))
+        self.assertEqual(
+            format_total_size([Entry('a', False, 512), Entry('b', False, 1536), Entry('d', True, None)]),
+            '2.0K',
+        )
+
+    def test_sort_entries_and_cycle(self) -> None:
+        from side_transfer_core import next_sort_mode, sort_entries
+
+        self.assertEqual(next_sort_mode('name'), 'size')
+        self.assertEqual(next_sort_mode('size'), 'mtime')
+        self.assertEqual(next_sort_mode('mtime'), 'name')
+        items = [
+            Entry('..', True),
+            Entry('b.txt', False, 100, 300),
+            Entry('a.txt', False, 500, 100),
+            Entry('zdir', True, None, 200),
+        ]
+        self.assertEqual([e.name for e in sort_entries(items, 'name')], ['..', 'zdir', 'a.txt', 'b.txt'])
+        self.assertEqual([e.name for e in sort_entries(items, 'size')], ['..', 'zdir', 'a.txt', 'b.txt'])
+        self.assertEqual([e.name for e in sort_entries(items, 'mtime')], ['..', 'zdir', 'b.txt', 'a.txt'])
+
+    def test_parse_listing_epoch_mtime(self) -> None:
+        raw = '-rw-r--r-- 1 1000 1000 42 1700000000 report.txt\n'
+        entries = parse_listing(raw, '/srv')
+        self.assertEqual(entries[1], Entry('report.txt', False, 42, 1700000000))
+
+    def test_validate_rename_name(self) -> None:
+        from side_transfer_core import validate_rename_name
+
+        self.assertEqual(validate_rename_name('new_name.txt'), 'new_name.txt')
+        for bad in ('', '..', '.', 'a/b', '/abs', 'bad\nname'):
+            with self.assertRaises(ValueError):
+                validate_rename_name(bad)
+
+    def test_osc52_copy(self) -> None:
+        from side_transfer_core import osc52_copy
+
+        self.assertEqual(osc52_copy('hi'), '\x1b]52;c;aGk=\x07')
 
 
 if __name__ == '__main__':

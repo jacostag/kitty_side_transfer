@@ -1,5 +1,5 @@
 pkgname=kitty-side-transfer
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Kitty kitten overlay for browsing and transferring files over kitten ssh with fzf"
 arch=('any')
