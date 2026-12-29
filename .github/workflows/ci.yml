@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    name: Lint & Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compile Python modules
+        run: python3 -m py_compile side_transfer*.py
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests
+
+      - name: Check setup helper CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -q "Usage: kitty-side-transfer-setup" < <(./scripts/kitty-side-transfer-setup --help)
+
+      - name: Lint shell scripts (shellcheck)
+        run: shellcheck scripts/kitty-side-transfer-setup scripts/run-demo.sh packaging/tarball/*.sh
+
+      - name: Lint GitHub Actions workflows (actionlint)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+          ./actionlint
+
+      - name: Validate YAML manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -c '
+          import glob, yaml
+          for p in sorted(glob.glob(".github/**/*.yml", recursive=True) + ["packaging/nfpm.yaml"]):
+              with open(p, encoding="utf-8") as f:
+                  yaml.safe_load(f)
+              print("OK:", p)
+          '

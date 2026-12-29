@@ -1,0 +1,71 @@
+name: "kitty-side-transfer"
+arch: "all"
+platform: "linux"
+version: "${VERSION}"
+section: "utils"
+priority: "optional"
+maintainer: "jacostag <jacostag@users.noreply.github.com>"
+description: |
+  Kitty kitten overlay for browsing and transferring files over kitten ssh
+  with fzf. Pure Python (stdlib only), with dual-pane cached preview,
+  multi-select, file sizes, dotfiles toggle, and mkdir support.
+homepage: "https://github.com/jacostag/kitty_side_transfer"
+license: "GPL-3.0-or-later"
+
+contents:
+  - src: ./side_transfer.py
+    dst: /usr/share/kitty-side-transfer/side_transfer.py
+    file_info:
+      mode: 0644
+
+  - src: ./side_transfer_core.py
+    dst: /usr/share/kitty-side-transfer/side_transfer_core.py
+    file_info:
+      mode: 0644
+
+  - src: ./side_transfer_ui.py
+    dst: /usr/share/kitty-side-transfer/side_transfer_ui.py
+    file_info:
+      mode: 0644
+
+  - src: ./scripts/kitty-side-transfer-setup
+    dst: /usr/bin/kitty-side-transfer-setup
+    file_info:
+      mode: 0755
+
+  - src: ./README.md
+    dst: /usr/share/doc/kitty-side-transfer/README.md
+    file_info:
+      mode: 0644
+
+  - src: ./LICENSE
+    dst: /usr/share/doc/kitty-side-transfer/copyright
+    packager: deb
+    file_info:
+      mode: 0644
+
+  - src: ./LICENSE
+    dst: /usr/share/licenses/kitty-side-transfer/LICENSE
+    packager: rpm
+    file_info:
+      mode: 0644
+
+  - src: ./LICENSE
+    dst: /usr/share/licenses/kitty-side-transfer/LICENSE
+    packager: archlinux
+    file_info:
+      mode: 0644
+
+overrides:
+  deb:
+    depends:
+      - kitty
+      - fzf
+  rpm:
+    depends:
+      - kitty
+      - fzf
+  archlinux:
+    depends:
+      - kitty
+      - fzf
