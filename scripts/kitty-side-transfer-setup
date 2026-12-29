@@ -20,20 +20,56 @@ find_install_dir() {
 
 usage() {
     cat <<'EOF'
-Usage: kitty-side-transfer-setup [--uninstall]
+Usage: kitty-side-transfer-setup [--check | --uninstall]
 
 Symlinks the installed kitty-side-transfer kitten into:
   ~/.config/kitty/side_transfer
+
+Options:
+  --check      Verify kitty version, fzf on PATH, symlink, and kitty.conf mapping
+  --uninstall  Remove the ~/.config/kitty/side_transfer symlink
 
 Then add to ~/.config/kitty/kitty.conf:
   map kitty_mod+y kitten side_transfer/side_transfer.py
 EOF
 }
 
+run_check() {
+    ok=0
+    if command -v kitty >/dev/null 2>&1; then
+        echo "OK: kitty $(kitty --version 2>&1 | head -n 1)"
+    else
+        echo "MISSING: kitty not found on PATH" >&2
+        ok=1
+    fi
+    if command -v fzf >/dev/null 2>&1; then
+        echo "OK: fzf $(fzf --version 2>&1 | head -n 1)"
+    else
+        echo "MISSING: fzf not found on PATH" >&2
+        ok=1
+    fi
+    if [ -f "$LINK_PATH/side_transfer.py" ]; then
+        echo "OK: linked $LINK_PATH"
+    else
+        echo "WARN: $LINK_PATH is not set up yet (run kitty-side-transfer-setup)" >&2
+        ok=1
+    fi
+    if [ -f "$KITTY_DIR/kitty.conf" ] && grep -q 'side_transfer/side_transfer.py' "$KITTY_DIR/kitty.conf"; then
+        echo "OK: keybinding found in $KITTY_DIR/kitty.conf"
+    else
+        echo "WARN: no side_transfer/side_transfer.py mapping found in $KITTY_DIR/kitty.conf" >&2
+        ok=1
+    fi
+    exit "$ok"
+}
+
 case "${1:-}" in
     -h|--help)
         usage
         exit 0
+        ;;
+    --check)
+        run_check
         ;;
     --uninstall)
         if [ -L "$LINK_PATH" ]; then

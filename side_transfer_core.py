@@ -1,5 +1,6 @@
 """Pure stdlib helpers for the kitty side-transfer overlay."""
 
+import base64
 from collections.abc import Sequence
 import os
 import posixpath
@@ -16,15 +17,17 @@ LIST_SEP = '\x1e'
 
 REMOTE_LIST_SCRIPT = (
     'cd -- "$1" || exit 1; '
-    'LC_ALL=C ls -lnAp; '
+    'LC_ALL=C ls -lnAp --time-style=+%s 2>/dev/null || LC_ALL=C ls -lnAp; '
     'printf "\\036\\n"; '
     'for f in .* *; do [ -L "$f" ] && [ -d "$f" ] && printf "%s\\n" "$f"; done; '
     'exit 0'
 )
 
+SORT_MODES = ('name', 'size', 'mtime')
+
 _LS_LINE_RE = re.compile(
     r'^([bcdflps-])\S+\s+\d+\s+\d+\s+\d+\s+(\d+|\d+,\s*\d+)\s+'
-    r'[A-Za-z]{3}\s+\d+\s+(?:\d{2}:\d{2}|\d{4})\s(.*)$'
+    r'(?:(\d{9,})|[A-Za-z]{3}\s+\d+\s+(?:\d{2}:\d{2}|\d{4}))\s(.*)$'
 )
 
 
@@ -32,6 +35,7 @@ class Entry(NamedTuple):
     name: str
     is_dir: bool
     size: int | None = None
+    mtime: int | None = None
 
     @property
     def label(self) -> str:
@@ -75,15 +79,64 @@ def format_size(size: int | None) -> str:
     return f'{value:.0f}P'
 
 
+def shorten_home(path: str, home: str | None) -> str:
+    if not home or not home.startswith('/'):
+        return path
+    base = home.rstrip('/')
+    if not base:
+        return path
+    if path == base:
+        return '~'
+    if path.startswith(base + '/'):
+        return '~' + path[len(base):]
+    return path
+
+
+def format_total_size(entries: Sequence[Entry]) -> str | None:
+    sizes = [e.size for e in entries if e.size is not None]
+    if not sizes:
+        return None
+    return format_size(sum(sizes))
+
+
+def next_sort_mode(mode: str) -> str:
+    try:
+        return SORT_MODES[(SORT_MODES.index(mode) + 1) % len(SORT_MODES)]
+    except ValueError:
+        return SORT_MODES[0]
+
+
+def sort_entries(entries: Sequence[Entry], mode: str = 'name') -> list[Entry]:
+    parent = [e for e in entries if e.name == '..']
+    rest = [e for e in entries if e.name != '..']
+    if mode == 'size':
+        rest.sort(key=lambda e: (not e.is_dir, -(e.size if e.size is not None else -1), e.name.lower(), e.name))
+    elif mode == 'mtime':
+        rest.sort(key=lambda e: (not e.is_dir, -(e.mtime if e.mtime is not None else -1), e.name.lower(), e.name))
+    else:
+        rest.sort(key=lambda e: (not e.is_dir, e.name.lower(), e.name))
+    return parent + rest
+
+
+def osc52_copy(text: str) -> str:
+    encoded = base64.b64encode(text.encode('utf-8')).decode('ascii')
+    return f'\x1b]52;c;{encoded}\x07'
+
+
+def _display_label(entry: Entry) -> str:
+    return f'\x1b[36m{entry.label}\x1b[0m' if entry.is_dir and entry.name != '..' else entry.label
+
+
 def format_entry_row(entry: Entry) -> str:
-    return f'{entry.label}{ROW_DELIM}{format_size(entry.size):>6}  {entry.label}'
+    sz = f'\x1b[2m{format_size(entry.size):>6}\x1b[0m'
+    return f'{entry.label}{ROW_DELIM}{sz}  {_display_label(entry)}'
 
 
 def format_preview_lines(entries: Sequence[Entry], header: str) -> str:
     if not entries:
         return f'{header}\n(empty)'
     lines = [header]
-    lines.extend(f'{format_size(e.size):>6}  {e.label}' for e in entries)
+    lines.extend(f'\x1b[2m{format_size(e.size):>6}\x1b[0m  {_display_label(e)}' for e in entries)
     return '\n'.join(lines)
 
 
@@ -108,6 +161,13 @@ def validate_mkdir_name(raw: str) -> str:
     if any(p in ('', '.', '..') for p in parts):
         raise ValueError('directory path must not contain empty, ".", or ".." segments')
     return '/'.join(parts)
+
+
+def validate_rename_name(raw: str) -> str:
+    cleaned = validate_mkdir_name(raw)
+    if '/' in cleaned:
+        raise ValueError('new name must not contain "/"')
+    return cleaned
 
 
 def _parse_kssh_argv(
@@ -238,7 +298,8 @@ def parse_listing(text: str, cwd: str) -> list[Entry]:
         m = _LS_LINE_RE.match(line)
         if not m:
             continue
-        ftype, sz_str, rest = m.groups()
+        ftype, sz_str, ts_str, rest = m.groups()
+        mtime = int(ts_str) if ts_str else None
         if ftype == 'l':
             name: str | None = None
             for sym in dir_symlinks:
@@ -249,14 +310,14 @@ def parse_listing(text: str, cwd: str) -> list[Entry]:
                 name = rest.split(' -> ', 1)[0]
             if not name or name in ('.', '..'):
                 continue
-            entries.append(Entry(name, name in dir_symlinks, None))
+            entries.append(Entry(name, name in dir_symlinks, None, mtime))
         else:
             is_dir = ftype == 'd' or rest.endswith('/')
             name = rest[:-1] if rest.endswith('/') else rest
             if not name or name in ('.', '..'):
                 continue
             size = None if (is_dir or ',' in sz_str) else int(sz_str)
-            entries.append(Entry(name, is_dir, size))
+            entries.append(Entry(name, is_dir, size, mtime))
     return _sorted_entries(entries, posixpath.normpath(cwd or '/') == '/')
 
 
@@ -266,14 +327,15 @@ def local_listing(path: str) -> list[Entry]:
         for de in it:
             is_dir = de.is_dir()
             size: int | None = None
-            if not is_dir:
-                try:
-                    st = de.stat()
-                    if stat.S_ISREG(st.st_mode):
-                        size = st.st_size
-                except OSError:
-                    size = None
-            entries.append(Entry(de.name, is_dir, size))
+            mtime: int | None = None
+            try:
+                st = de.stat()
+                mtime = int(st.st_mtime)
+                if not is_dir and stat.S_ISREG(st.st_mode):
+                    size = st.st_size
+            except OSError:
+                pass
+            entries.append(Entry(de.name, is_dir, size, mtime))
     return _sorted_entries(entries, os.path.normpath(os.path.abspath(path)) == '/')
 
 
