@@ -2,7 +2,7 @@
 set -euo pipefail
 
 REPO_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
-TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/kitty-side-transfer-demo.XXXXXX")"
+TMP_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/kst.XXXX")"
 trap 'rm -rf "${TMP_ROOT}"' EXIT
 
 REMOTE_DIR="${TMP_ROOT}/remote"

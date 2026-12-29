@@ -23,20 +23,43 @@ Screenshot assets/screenshots/remote-browse.png
 
 # Toggle dotfiles on both active and preview panes (Alt-.)
 Alt+.
-Sleep 1.1s
+Sleep 1.0s
 
-# Mark multiple items for transfer (Tab)
+# Peek at highlighted file on demand (Ctrl-P)
 Down
-Sleep 400ms
+Sleep 300ms
+Down
+Sleep 300ms
+Down
+Sleep 300ms
+Down
+Sleep 300ms
+Ctrl+p
+Sleep 1.2s
+Screenshot assets/screenshots/peek-file.png
+Type " "
+Sleep 600ms
+
+# Mark multiple items for transfer (Tab on adipiscing.toml + consectetur.log)
+Down
+Sleep 200ms
+Down
+Sleep 200ms
+Down
+Sleep 200ms
+Down
+Sleep 200ms
+Down
+Sleep 250ms
 Tab
-Sleep 400ms
+Sleep 350ms
 Down
-Sleep 400ms
+Sleep 250ms
 Tab
 Sleep 900ms
 Screenshot assets/screenshots/multi-select.png
 
-# Open transfer confirmation prompt (Ctrl-T)
+# Open transfer confirmation prompt showing count + total size (Ctrl-T)
 Ctrl+t
 Sleep 1.2s
 Screenshot assets/screenshots/confirm-transfer.png
