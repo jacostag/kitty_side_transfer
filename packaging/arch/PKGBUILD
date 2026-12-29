@@ -1,0 +1,21 @@
+pkgname=kitty-side-transfer
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Kitty kitten overlay for browsing and transferring files over kitten ssh with fzf"
+arch=('any')
+url="https://github.com/jacostag/kitty_side_transfer"
+license=('GPL-3.0-or-later')
+depends=('kitty' 'fzf')
+source=("${pkgname}-${pkgver}.tar.gz::${url}/releases/download/v${pkgver}/${pkgname}-${pkgver}.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  cd "${srcdir}/${pkgname}-${pkgver}"
+  install -d "${pkgdir}/usr/share/${pkgname}" "${pkgdir}/usr/bin" \
+    "${pkgdir}/usr/share/doc/${pkgname}" "${pkgdir}/usr/share/licenses/${pkgname}"
+  install -m 0644 side_transfer.py side_transfer_core.py side_transfer_ui.py \
+    "${pkgdir}/usr/share/${pkgname}/"
+  install -m 0755 kitty-side-transfer-setup "${pkgdir}/usr/bin/"
+  install -m 0644 README.md "${pkgdir}/usr/share/doc/${pkgname}/"
+  install -m 0644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/"
+}

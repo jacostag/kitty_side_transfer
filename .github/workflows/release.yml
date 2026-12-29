@@ -1,0 +1,216 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "assets/**"
+  workflow_dispatch:
+    inputs:
+      rebuild_existing:
+        description: "Rebuild and overwrite assets if this version tag already exists"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-packages
+  cancel-in-progress: false
+
+env:
+  APP_NAME: kitty-side-transfer
+  NFPM_VERSION: "2.49.2"
+
+jobs:
+  package:
+    name: Build Tarball, DEB, RPM & Homebrew Formula
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tarball_sha256: ${{ steps.tarball.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(tr -d '[:space:]' < VERSION)"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+      - name: Run unit tests
+        run: python3 -m unittest discover -s tests
+
+      - name: Build portable tarball
+        id: tarball
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          STAGE="${RUNNER_TEMP}/${APP_NAME}-${VERSION}"
+          mkdir -p out "${STAGE}"
+          cp side_transfer.py side_transfer_core.py side_transfer_ui.py \
+            scripts/kitty-side-transfer-setup \
+            packaging/tarball/install.sh packaging/tarball/uninstall.sh \
+            README.md LICENSE "${STAGE}/"
+          chmod 0755 "${STAGE}/kitty-side-transfer-setup" "${STAGE}/install.sh" "${STAGE}/uninstall.sh"
+          TARBALL="out/${APP_NAME}-${VERSION}.tar.gz"
+          tar -C "${RUNNER_TEMP}" -czf "${TARBALL}" "${APP_NAME}-${VERSION}"
+          SHA256="$(sha256sum "${TARBALL}" | awk '{print $1}')"
+          echo "sha256=${SHA256}" >> "${GITHUB_OUTPUT}"
+
+      - name: Generate Homebrew formula artifact
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TARBALL_SHA256: ${{ steps.tarball.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          sed -e "s|v[0-9][0-9.]*/${APP_NAME}-[0-9][0-9.]*\\.tar\\.gz|v${VERSION}/${APP_NAME}-${VERSION}.tar.gz|g" \
+              -e "s|REPLACE_ON_RELEASE|${TARBALL_SHA256}|g" \
+              packaging/homebrew/kitty-side-transfer.rb > "out/${APP_NAME}.rb"
+
+      - name: Build DEB and RPM with nfpm
+        shell: bash
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz" \
+            | tar -xz -C /tmp nfpm
+          sed "s/\${VERSION}/${VERSION}/g" packaging/nfpm.yaml > /tmp/nfpm.yaml
+          /tmp/nfpm package --config /tmp/nfpm.yaml --packager deb --target "out/${APP_NAME}_${VERSION}_all.deb"
+          /tmp/nfpm package --config /tmp/nfpm.yaml --packager rpm --target "out/${APP_NAME}-${VERSION}-1.noarch.rpm"
+
+      - name: Smoke-test DEB install
+        shell: bash
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ./out/*.deb
+          grep -q "Usage: kitty-side-transfer-setup" < <(kitty-side-transfer-setup --help)
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-base
+          path: out/*
+          if-no-files-found: error
+
+  arch:
+    name: Build Arch Package
+    needs: package
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages-base
+          path: dist-in
+
+      - name: Build and install-test Arch package
+        shell: bash
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+          TARBALL_SHA256: ${{ needs.package.outputs.tarball_sha256 }}
+        run: |
+          set -euo pipefail
+          pacman -Syu --noconfirm base-devel
+          useradd -m builder
+          WORKDIR="/tmp/arch-build"
+          mkdir -p "${WORKDIR}" out
+          cp packaging/arch/PKGBUILD "${WORKDIR}/PKGBUILD"
+          cp "dist-in/${APP_NAME}-${VERSION}.tar.gz" "${WORKDIR}/${APP_NAME}-${VERSION}.tar.gz"
+          sed -i \
+            -e "s/^pkgver=.*/pkgver=${VERSION}/" \
+            -e "s/^sha256sums=.*/sha256sums=('${TARBALL_SHA256}')/" \
+            "${WORKDIR}/PKGBUILD"
+          chown -R builder:builder "${WORKDIR}"
+          su -s /bin/bash builder -c "cd '${WORKDIR}' && makepkg -s --noconfirm --nodeps"
+          cp "${WORKDIR}"/*.pkg.tar.zst out/
+          pacman -U --noconfirm out/*.pkg.tar.zst
+          grep -q "Usage: kitty-side-transfer-setup" < <(kitty-side-transfer-setup --help)
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packages-arch
+          path: out/*.pkg.tar.zst
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: [package, arch]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ needs.package.outputs.version }}
+      REBUILD_EXISTING: ${{ inputs.rebuild_existing || false }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages-base
+          path: release-packages
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: packages-arch
+          path: release-packages
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd release-packages && sha256sum -- * > /tmp/SHA256SUMS.txt && mv /tmp/SHA256SUMS.txt SHA256SUMS.txt)
+
+      - name: Extract CHANGELOG.md notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          awk -v ver="v${VERSION}" '
+            $0 ~ "^## \\[" ver "\\]" { found=1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > /tmp/release-notes.md
+          test -s /tmp/release-notes.md || { echo "Missing CHANGELOG.md section for v${VERSION}" >&2; exit 1; }
+
+      - name: Publish immutable SemVer release
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            IS_DRAFT="$(gh release view "${TAG}" --json isDraft --jq '.isDraft')"
+            if [ "${IS_DRAFT}" != "true" ] && [ "${REBUILD_EXISTING}" != "true" ]; then
+              echo "Release ${TAG} already exists and is published; skipping."
+              exit 0
+            fi
+            mapfile -t EXISTING < <(gh release view "${TAG}" --json assets --jq '.assets[].name')
+            for asset in "${EXISTING[@]}"; do
+              if [ ! -f "release-packages/${asset}" ]; then
+                gh release delete-asset "${TAG}" "${asset}" --yes
+              fi
+            done
+            gh release upload "${TAG}" release-packages/* --clobber
+            gh release edit "${TAG}" --draft=false --prerelease=false --latest --notes-file /tmp/release-notes.md
+          else
+            gh release create "${TAG}" release-packages/* \
+              --target "${GITHUB_SHA}" \
+              --title "${APP_NAME} ${TAG}" \
+              --latest \
+              --notes-file /tmp/release-notes.md
+          fi

@@ -1,0 +1,88 @@
+#!/usr/bin/env sh
+set -eu
+
+SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+KITTY_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/kitty"
+LINK_PATH="$KITTY_DIR/side_transfer"
+
+find_install_dir() {
+    for candidate in \
+        "$SCRIPT_DIR/../share/kitty-side-transfer" \
+        "/usr/share/kitty-side-transfer" \
+        "/usr/local/share/kitty-side-transfer"; do
+        if [ -f "$candidate/side_transfer.py" ]; then
+            CDPATH='' cd -- "$candidate" && pwd
+            return 0
+        fi
+    done
+    return 1
+}
+
+usage() {
+    cat <<'EOF'
+Usage: kitty-side-transfer-setup [--uninstall]
+
+Symlinks the installed kitty-side-transfer kitten into:
+  ~/.config/kitty/side_transfer
+
+Then add to ~/.config/kitty/kitty.conf:
+  map kitty_mod+y kitten side_transfer/side_transfer.py
+EOF
+}
+
+case "${1:-}" in
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    --uninstall)
+        if [ -L "$LINK_PATH" ]; then
+            rm "$LINK_PATH"
+            echo "Removed symlink: $LINK_PATH"
+        elif [ -e "$LINK_PATH" ]; then
+            echo "Refusing to remove non-symlink path: $LINK_PATH" >&2
+            exit 1
+        else
+            echo "Nothing to remove at: $LINK_PATH"
+        fi
+        exit 0
+        ;;
+    "")
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac
+
+TARGET_DIR="$(find_install_dir)" || {
+    echo "Could not find installed kitty-side-transfer files (side_transfer.py)." >&2
+    exit 1
+}
+
+mkdir -p "$KITTY_DIR"
+
+if [ -L "$LINK_PATH" ]; then
+    CURRENT="$(readlink "$LINK_PATH")"
+    if [ "$CURRENT" = "$TARGET_DIR" ]; then
+        echo "Already linked: $LINK_PATH -> $TARGET_DIR"
+    else
+        echo "Refusing to overwrite existing symlink: $LINK_PATH -> $CURRENT" >&2
+        echo "Run --uninstall first if you want to replace it." >&2
+        exit 1
+    fi
+elif [ -e "$LINK_PATH" ]; then
+    echo "Refusing to overwrite existing path: $LINK_PATH" >&2
+    exit 1
+else
+    ln -s "$TARGET_DIR" "$LINK_PATH"
+    echo "Linked: $LINK_PATH -> $TARGET_DIR"
+fi
+
+cat <<'EOF'
+
+Add this keybinding to ~/.config/kitty/kitty.conf (kitty_mod+y is unbound by default):
+  map kitty_mod+y kitten side_transfer/side_transfer.py
+
+Reload kitty config (ctrl+shift+f5) or restart kitty.
+EOF

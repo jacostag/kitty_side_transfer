@@ -1,23 +1,80 @@
 # kitty side transfer
 
-A kitty kitten that opens an overlay on a `kitten ssh` window so you can browse local and remote directories with fzf and copy one or more files or directories either way with `kitten transfer`.
+[![Release](https://img.shields.io/github/v/release/jacostag/kitty_side_transfer)](https://github.com/jacostag/kitty_side_transfer/releases/latest)
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
+![Platform: Linux | macOS best-effort](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20best--effort-lightgrey.svg)
+
+A kitty kitten that opens an overlay on a `kitten ssh` window so you can browse local and remote directories with `fzf` and copy one or more files or directories either way with `kitten transfer`.
+
+![Demo of kitty side transfer](assets/demo.gif)
+
+| Remote Browse & Dual-Pane Preview | Multi-Select Transfer |
+| --- | --- |
+| ![Remote browse screenshot](assets/screenshots/remote-browse.png) | ![Multi-select screenshot](assets/screenshots/multi-select.png) |
+
+| Confirmation Prompt | Local Browse |
+| --- | --- |
+| ![Transfer confirmation screenshot](assets/screenshots/confirm-transfer.png) | ![Local browse screenshot](assets/screenshots/local-browse.png) |
 
 ## Requirements
 
-- Linux, kitty ≥ 0.51
-- `fzf` on PATH
+- Linux (macOS best-effort; see Limitations), kitty ≥ 0.51
+- `fzf` on `PATH`
 - The window must be running `kitten ssh`
 - `kitten ssh` shared `ControlMaster` connection (enabled by default via `share_connections`), or non-interactive ssh auth (key or agent) as fallback for remote commands when `share_connections no`
-- `kitten` on the remote PATH (the default with kitty's `remote_kitty` ssh option)
+- `kitten` on the remote `PATH` (the default with kitty's `remote_kitty` ssh option)
 
 ## Install
 
-Symlink this directory into kitty's config directory:
+Download packages from the [latest GitHub Release](https://github.com/jacostag/kitty_side_transfer/releases/latest), then link the kitten into kitty's config directory with `kitty-side-transfer-setup`.
+
+### Debian / Ubuntu (`.deb`)
+
+```bash
+sudo apt install ./kitty-side-transfer_*_all.deb
+kitty-side-transfer-setup
+```
+
+### Fedora / RHEL (`.rpm`)
+
+```bash
+sudo dnf install ./kitty-side-transfer-*.noarch.rpm
+kitty-side-transfer-setup
+```
+
+### Arch Linux (`.pkg.tar.zst`)
+
+```bash
+sudo pacman -U ./kitty-side-transfer-*-any.pkg.tar.zst
+kitty-side-transfer-setup
+```
+
+### Homebrew (macOS / Linuxbrew)
+
+```bash
+brew install --formula packaging/homebrew/kitty-side-transfer.rb
+kitty-side-transfer-setup
+```
+
+*(You can also download `kitty-side-transfer.rb` directly from the release assets.)*
+
+### Portable `.tar.gz`
+
+```bash
+tar -xzf kitty-side-transfer-*.tar.gz
+cd kitty-side-transfer-*
+sudo ./install.sh
+kitty-side-transfer-setup
+```
+
+### From Source (manual symlink)
 
 ```bash
 mkdir -p ~/.config/kitty
 ln -s "$(pwd)" ~/.config/kitty/side_transfer
 ```
+
+### Keybinding
 
 There is no default keybinding. Add one to `~/.config/kitty/kitty.conf`; `kitty_mod+y` is unbound in kitty 0.51 defaults:
 
@@ -45,6 +102,14 @@ After a transfer completes successfully, the overlay stays open and refreshes th
 
 By default, kitty asks for confirmation on every file transfer; this kitten does not bypass it. To skip kitty's prompt, you can optionally configure `file_transfer_confirmation_bypass` in `~/.config/kitty/kitty.conf` (see kitty's docs).
 
+## Reproducing Demo Media
+
+The GIF and screenshots are captured from the real UI against temporary lorem-ipsum sample directories using a fake `ssh`/`kitten` shim:
+
+```bash
+vhs assets/demo.tape
+```
+
 ## Limitations
 
 - Only works on windows running `kitten ssh` (no plain `ssh`, `mosh`, or `tmux`).
@@ -55,4 +120,8 @@ By default, kitty asks for confirmation on every file transfer; this kitten does
 - Preview pane shows the other side's cached directory listing (not remote file contents on cursor move).
 - Filenames containing newlines are not supported.
 - No queue, resume, recursive search, rename, delete, or move operations.
-- Linux only, kitty ≥ 0.51.
+- Linux primary, kitty ≥ 0.51. On macOS (best-effort), local working directory detection falls back to `~` because `/proc/<pid>/cwd` is Linux-only.
+
+## License
+
+Licensed under the [GPL-3.0-or-later](LICENSE).
