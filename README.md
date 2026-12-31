@@ -22,7 +22,7 @@ A kitty kitten that opens an overlay on a `kitten ssh` window so you can browse 
 
 ## Requirements
 
-- Linux (macOS best-effort; see Limitations), kitty ≥ 0.51
+- Linux (macOS best-effort; see Limitations), kitty ≥ 0.51, Python ≥ 3.10 (satisfied by kitty ≥ 0.51)
 - `fzf` on `PATH`
 - The window must be running `kitten ssh`
 - `kitten ssh` shared `ControlMaster` connection (enabled by default via `share_connections`), or non-interactive ssh auth (key or agent) as fallback for remote commands when `share_connections no`

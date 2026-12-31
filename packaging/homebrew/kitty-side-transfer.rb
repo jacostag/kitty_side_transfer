@@ -1,7 +1,7 @@
 class KittySideTransfer < Formula
   desc "Kitty kitten overlay for browsing and transferring files over kitten ssh with fzf"
   homepage "https://github.com/jacostag/kitty_side_transfer"
-  url "https://github.com/jacostag/kitty_side_transfer/releases/download/v0.2.0/kitty-side-transfer-0.2.0.tar.gz"
+  url "https://github.com/jacostag/kitty_side_transfer/releases/download/v0.2.1/kitty-side-transfer-0.2.1.tar.gz"
   sha256 "REPLACE_ON_RELEASE"
   license "GPL-3.0-or-later"
 
@@ -12,7 +12,7 @@ class KittySideTransfer < Formula
                                           "side_transfer_core.py",
                                           "side_transfer_ui.py"
     bin.install "kitty-side-transfer-setup"
-    doc.install "README.md"
+    doc.install "README.md", "LICENSE"
   end
 
   def caveats
