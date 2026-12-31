@@ -8,6 +8,12 @@ on:
       - "**.md"
       - "docs/**"
       - "assets/**"
+      - "tests/**"
+      - "scripts/run-demo.sh"
+      - "flake.nix"
+      - ".github/workflows/ci.yml"
+      - ".github/dependabot.yml"
+      - ".gitignore"
   workflow_dispatch:
     inputs:
       rebuild_existing:
@@ -25,24 +31,52 @@ concurrency:
 env:
   APP_NAME: kitty-side-transfer
   NFPM_VERSION: "2.49.2"
+  NFPM_SHA256: "494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15"
 
 jobs:
-  package:
-    name: Build Tarball, DEB, RPM & Homebrew Formula
+  preflight:
+    name: Check Release Status
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
-      version: ${{ steps.meta.outputs.version }}
-      tarball_sha256: ${{ steps.tarball.outputs.sha256 }}
+      version: ${{ steps.check.outputs.version }}
+      should_release: ${{ steps.check.outputs.should_release }}
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      REBUILD_EXISTING: ${{ inputs.rebuild_existing || false }}
     steps:
       - uses: actions/checkout@v7
 
-      - name: Read version
-        id: meta
+      - name: Check whether release tag should be built
+        id: check
         shell: bash
         run: |
           set -euo pipefail
           VERSION="$(tr -d '[:space:]' < VERSION)"
+          TAG="v${VERSION}"
           echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          SHOULD_RELEASE="true"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            IS_DRAFT="$(gh release view "${TAG}" --json isDraft --jq '.isDraft')"
+            if [ "${IS_DRAFT}" != "true" ] && [ "${REBUILD_EXISTING}" != "true" ]; then
+              echo "Release ${TAG} already exists and is published; skipping build jobs."
+              SHOULD_RELEASE="false"
+            fi
+          fi
+          echo "should_release=${SHOULD_RELEASE}" >> "${GITHUB_OUTPUT}"
+
+  package:
+    name: Build Tarball, DEB, RPM & Homebrew Formula
+    needs: preflight
+    if: needs.preflight.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tarball_sha256: ${{ steps.tarball.outputs.sha256 }}
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
 
       - name: Run unit tests
         run: python3 -m unittest discover -s tests
@@ -50,8 +84,6 @@ jobs:
       - name: Build portable tarball
         id: tarball
         shell: bash
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
           STAGE="${RUNNER_TEMP}/${APP_NAME}-${VERSION}"
@@ -66,10 +98,25 @@ jobs:
           SHA256="$(sha256sum "${TARBALL}" | awk '{print $1}')"
           echo "sha256=${SHA256}" >> "${GITHUB_OUTPUT}"
 
+      - name: Smoke-test portable tarball install/uninstall
+        shell: bash
+        run: |
+          set -euo pipefail
+          TMP_TGZ="$(mktemp -d)"
+          trap 'rm -rf "${TMP_TGZ}"' EXIT
+          tar -xzf "out/${APP_NAME}-${VERSION}.tar.gz" -C "${TMP_TGZ}"
+          PREFIX=/usr DESTDIR="${TMP_TGZ}/root" "${TMP_TGZ}/${APP_NAME}-${VERSION}/install.sh"
+          test -f "${TMP_TGZ}/root/usr/share/${APP_NAME}/side_transfer.py"
+          grep -q "Usage: kitty-side-transfer-setup" < <("${TMP_TGZ}/root/usr/bin/kitty-side-transfer-setup" --help)
+          PREFIX=/usr DESTDIR="${TMP_TGZ}/root" "${TMP_TGZ}/${APP_NAME}-${VERSION}/uninstall.sh"
+          if [ -e "${TMP_TGZ}/root/usr/bin/kitty-side-transfer-setup" ]; then
+            echo "uninstall.sh left setup helper behind" >&2
+            exit 1
+          fi
+
       - name: Generate Homebrew formula artifact
         shell: bash
         env:
-          VERSION: ${{ steps.meta.outputs.version }}
           TARBALL_SHA256: ${{ steps.tarball.outputs.sha256 }}
         run: |
           set -euo pipefail
@@ -79,25 +126,41 @@ jobs:
 
       - name: Build DEB and RPM with nfpm
         shell: bash
-        env:
-          VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz" \
-            | tar -xz -C /tmp nfpm
+          ARCHIVE="${RUNNER_TEMP}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz"
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz" -o "${ARCHIVE}"
+          printf '%s  %s\n' "${NFPM_SHA256}" "${ARCHIVE}" | sha256sum -c -
+          tar -xz -C /tmp -f "${ARCHIVE}" nfpm
           sed "s/\${VERSION}/${VERSION}/g" packaging/nfpm.yaml > /tmp/nfpm.yaml
           /tmp/nfpm package --config /tmp/nfpm.yaml --packager deb --target "out/${APP_NAME}_${VERSION}_all.deb"
           /tmp/nfpm package --config /tmp/nfpm.yaml --packager rpm --target "out/${APP_NAME}-${VERSION}-1.noarch.rpm"
 
-      - name: Smoke-test DEB install
+      - name: Smoke-test DEB contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          TMP_DEB="$(mktemp -d)"
+          trap 'rm -rf "${TMP_DEB}"' EXIT
+          dpkg-deb -c out/*.deb
+          dpkg-deb -x out/*.deb "${TMP_DEB}"
+          test -f "${TMP_DEB}/usr/share/${APP_NAME}/side_transfer.py"
+          grep -q "Usage: kitty-side-transfer-setup" < <("${TMP_DEB}/usr/bin/kitty-side-transfer-setup" --help)
+
+      - name: Smoke-test RPM contents
         shell: bash
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y ./out/*.deb
-          grep -q "Usage: kitty-side-transfer-setup" < <(kitty-side-transfer-setup --help)
+          if ! command -v rpm >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends rpm
+          fi
+          RPM_LIST="$(rpm -qlp out/*.rpm)"
+          printf '%s\n' "${RPM_LIST}"
+          grep -qx "/usr/bin/kitty-side-transfer-setup" <<< "${RPM_LIST}"
+          grep -qx "/usr/share/${APP_NAME}/side_transfer.py" <<< "${RPM_LIST}"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -107,8 +170,10 @@ jobs:
 
   arch:
     name: Build Arch Package
-    needs: package
+    needs: [preflight, package]
+    if: needs.preflight.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     container:
       image: archlinux:latest
     steps:
@@ -122,7 +187,7 @@ jobs:
       - name: Build and install-test Arch package
         shell: bash
         env:
-          VERSION: ${{ needs.package.outputs.version }}
+          VERSION: ${{ needs.preflight.outputs.version }}
           TARBALL_SHA256: ${{ needs.package.outputs.tarball_sha256 }}
         run: |
           set -euo pipefail
@@ -150,16 +215,20 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [package, arch]
+    needs: [preflight, package, arch]
+    if: needs.preflight.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      VERSION: ${{ needs.package.outputs.version }}
+      VERSION: ${{ needs.preflight.outputs.version }}
       REBUILD_EXISTING: ${{ inputs.rebuild_existing || false }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: actions/download-artifact@v8
         with:

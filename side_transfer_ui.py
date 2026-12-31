@@ -190,6 +190,204 @@ def _write_preview(preview_path: str, content: str) -> None:
         fh.write(content)
 
 
+def _write_side_preview(
+    preview_path: str,
+    header: str,
+    entries: list[Entry] | None,
+    show_hidden: bool,
+    sort_mode: str,
+    fallback: str | None = None,
+) -> None:
+    if entries is None:
+        _write_preview(preview_path, fallback if fallback is not None else header)
+        return
+    _write_preview(
+        preview_path,
+        format_preview_lines(sort_entries(filter_entries(entries, show_hidden), sort_mode), header),
+    )
+
+
+def _delete_requires_word(side: str, cwd: str, targets: list[str]) -> bool:
+    has_dir = any(t.endswith('/') for t in targets)
+    require_word = len(targets) > 1 or has_dir
+    if side == 'local' and len(targets) == 1 and targets[0].endswith('/'):
+        try:
+            require_word = bool(os.listdir(os.path.join(cwd, targets[0].rstrip('/'))))
+        except OSError:
+            require_word = True
+    return require_word
+
+
+def _handle_mkdir(
+    side: str,
+    cwd: str,
+    cur_display: str,
+    kssh_argv: list[str],
+    control_path: str | None,
+) -> tuple[bool, str]:
+    raw_name = _prompt_line(f'New {side} directory (relative to {cur_display}): ')
+    if raw_name is None:
+        return False, ''
+    try:
+        rel = validate_mkdir_name(raw_name)
+    except ValueError as err:
+        sys.stderr.write(f'Invalid directory name: {err}\n')
+        sys.stderr.flush()
+        _wait_for_key()
+        return False, ''
+    if side == 'local':
+        target = os.path.join(cwd, rel)
+        try:
+            os.makedirs(target, exist_ok=True)
+        except OSError as err:
+            sys.stderr.write(f'mkdir failed: {err}\n')
+            sys.stderr.flush()
+            _wait_for_key()
+            return False, ''
+    else:
+        target = join_remote(cwd, rel)
+        ok, _, err = _remote_run(kssh_argv, ['mkdir', '-p', '--', target], control_path)
+        if not ok:
+            sys.stderr.write(f'Remote mkdir failed: {err or target}\n')
+            sys.stderr.flush()
+            _wait_for_key()
+            return False, ''
+    return True, f'Created {rel}/'
+
+
+def _handle_rename(
+    side: str,
+    cwd: str,
+    label: str,
+    kssh_argv: list[str],
+    control_path: str | None,
+) -> tuple[bool, str]:
+    if not label or label == '..':
+        return False, ''
+    old_name = label.rstrip('/')
+    raw_new = _prompt_line(f'Rename "{old_name}" to: ')
+    if raw_new is None:
+        return False, ''
+    try:
+        new_name = validate_rename_name(raw_new)
+    except ValueError as err:
+        sys.stderr.write(f'Invalid name: {err}\n')
+        sys.stderr.flush()
+        _wait_for_key()
+        return False, ''
+    if side == 'local':
+        try:
+            os.rename(os.path.join(cwd, old_name), os.path.join(cwd, new_name))
+        except OSError as err:
+            sys.stderr.write(f'Rename failed: {err}\n')
+            sys.stderr.flush()
+            _wait_for_key()
+            return False, ''
+    else:
+        src = join_remote(cwd, old_name)
+        dst = join_remote(cwd, new_name)
+        ok, _, err = _remote_run(kssh_argv, ['mv', '-n', '--', src, dst], control_path)
+        if not ok:
+            sys.stderr.write(f'Remote rename failed: {err or dst}\n')
+            sys.stderr.flush()
+            _wait_for_key()
+            return False, ''
+    return True, f'Renamed {old_name} -> {new_name}'
+
+
+def _handle_delete(
+    side: str,
+    cwd: str,
+    labels: list[str],
+    kssh_argv: list[str],
+    control_path: str | None,
+) -> tuple[bool, str]:
+    targets = [item for item in labels if item != '..']
+    if not targets:
+        return False, ''
+    items_str = ', '.join(targets)
+    if _delete_requires_word(side, cwd, targets):
+        ans = _prompt_line(f'Delete ({len(targets)}) {items_str} on {side}? Type DELETE to confirm: ')
+        if ans != 'DELETE':
+            return False, ''
+    else:
+        ans = _prompt_line(f'Delete {items_str} on {side}? [y/N] ')
+        if ans is None or ans.strip().lower() not in ('y', 'yes'):
+            return False, ''
+    if side == 'local':
+        for item in targets:
+            path = os.path.join(cwd, item.rstrip('/'))
+            try:
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.unlink(path)
+            except OSError as err:
+                sys.stderr.write(f'Delete failed ({item}): {err}\n')
+                sys.stderr.flush()
+                _wait_for_key()
+    else:
+        paths = [join_remote(cwd, item) for item in targets]
+        ok, _, err = _remote_run(kssh_argv, ['rm', '-rf', '--', *paths], control_path)
+        if not ok:
+            sys.stderr.write(f'Remote delete failed: {err}\n')
+            sys.stderr.flush()
+            _wait_for_key()
+            return False, ''
+    return True, f'Deleted {len(targets)} item(s) on {side}'
+
+
+def _build_transfer_request(
+    side: str,
+    local_cwd: str,
+    remote_cwd: str,
+    remote_home: str | None,
+    selected: list[str],
+    kssh_argv: list[str],
+    control_path: str | None,
+) -> tuple[str, list[str], str, list[str], str, str | None] | None:
+    if side == 'remote':
+        direction = 'download'
+        srcs = [join_remote(remote_cwd, item) for item in selected]
+        dest = os.path.abspath(local_cwd)
+    else:
+        direction = 'upload'
+        if not remote_cwd.startswith('/'):
+            home, err = _resolve_remote_home(kssh_argv, control_path)
+            if home is None:
+                sys.stderr.write(f'Remote error: {err}\n')
+                sys.stderr.flush()
+                _wait_for_key()
+                return None
+            remote_home = home
+            remote_cwd = home
+        base_local = os.path.abspath(local_cwd)
+        srcs = [
+            os.path.normpath(os.path.join(base_local, item.rstrip('/')))
+            for item in selected
+        ]
+        dest = remote_cwd
+    cmd = transfer_cmd(kssh_argv, direction, srcs, dest)
+    return direction, srcs, dest, cmd, remote_cwd, remote_home
+
+
+def _execute_transfer(cmd: list[str], direction: str, count: int) -> tuple[bool, str]:
+    proc = subprocess.run(cmd)
+    if proc.returncode == 0:
+        dest_side = 'local' if direction == 'download' else 'remote'
+        return True, f'Transferred {count} item(s) -> {dest_side}'
+    if proc.returncode == 127:
+        sys.stderr.write(
+            "Error: remote 'kitten' was not found on PATH (exit 127).\n"
+            "Check kitty's 'remote_kitty' option in ssh.conf (set 'remote_kitty yes' or 'if-needed').\n"
+        )
+    else:
+        sys.stderr.write(f'Transfer failed with exit status {proc.returncode}.\n')
+    sys.stderr.flush()
+    _wait_for_key('Press any key to continue...')
+    return False, ''
+
+
 def _run_fzf(
     entries: list[Entry],
     side: str,
@@ -321,22 +519,17 @@ def run_overlay(payload: dict[str, Any]) -> int:
                     try:
                         local_entries = local_listing(local_cwd)
                     except OSError as err:
-                        _write_preview(preview_path, f'LOCAL: {local_display}\n(error: {err})')
+                        _write_side_preview(
+                            preview_path, f'LOCAL: {local_display}', None, show_hidden, sort_mode,
+                            fallback=f'LOCAL: {local_display}\n(error: {err})',
+                        )
                     else:
-                        _write_preview(
-                            preview_path,
-                            format_preview_lines(
-                                sort_entries(filter_entries(local_entries, show_hidden), sort_mode),
-                                f'LOCAL: {local_display}',
-                            ),
+                        _write_side_preview(
+                            preview_path, f'LOCAL: {local_display}', local_entries, show_hidden, sort_mode
                         )
                 else:
-                    _write_preview(
-                        preview_path,
-                        format_preview_lines(
-                            sort_entries(filter_entries(local_entries, show_hidden), sort_mode),
-                            f'LOCAL: {local_display}',
-                        ),
+                    _write_side_preview(
+                        preview_path, f'LOCAL: {local_display}', local_entries, show_hidden, sort_mode
                     )
                 cur_entries = sort_entries(filter_entries(remote_entries, show_hidden), sort_mode)
                 cur_cwd, cur_display, other_display = remote_cwd, remote_display, local_display
@@ -360,26 +553,20 @@ def run_overlay(payload: dict[str, Any]) -> int:
                 if remote_entries is None and remote_cwd.startswith('/'):
                     fetched, err = _list_remote(kssh_argv, remote_cwd, control_path)
                     if fetched is None:
-                        _write_preview(preview_path, f'REMOTE: {remote_display}\n(error: {err})')
+                        _write_side_preview(
+                            preview_path, f'REMOTE: {remote_display}', None, show_hidden, sort_mode,
+                            fallback=f'REMOTE: {remote_display}\n(error: {err})',
+                        )
                     else:
                         remote_entries = fetched
-                        _write_preview(
-                            preview_path,
-                            format_preview_lines(
-                                sort_entries(filter_entries(remote_entries, show_hidden), sort_mode),
-                                f'REMOTE: {remote_display}',
-                            ),
+                        _write_side_preview(
+                            preview_path, f'REMOTE: {remote_display}', remote_entries, show_hidden, sort_mode
                         )
-                elif remote_entries is not None:
-                    _write_preview(
-                        preview_path,
-                        format_preview_lines(
-                            sort_entries(filter_entries(remote_entries, show_hidden), sort_mode),
-                            f'REMOTE: {remote_display}',
-                        ),
-                    )
                 else:
-                    _write_preview(preview_path, f'REMOTE: {remote_display}\n(switch to load)')
+                    _write_side_preview(
+                        preview_path, f'REMOTE: {remote_display}', remote_entries, show_hidden, sort_mode,
+                        fallback=f'REMOTE: {remote_display}\n(switch to load)',
+                    )
 
                 cur_entries = sort_entries(filter_entries(local_entries, show_hidden), sort_mode)
                 cur_cwd, cur_display, other_display = local_cwd, local_display, remote_display
@@ -437,127 +624,43 @@ def run_overlay(payload: dict[str, Any]) -> int:
                 _wait_for_key('Press any key to return...')
                 continue
             if key == 'ctrl-r':
-                if not labels or labels[0] == '..':
+                if not labels:
                     continue
-                old_name = labels[0].rstrip('/')
-                raw_new = _prompt_line(f'Rename "{old_name}" to: ')
-                if raw_new is None:
-                    continue
-                try:
-                    new_name = validate_rename_name(raw_new)
-                except ValueError as err:
-                    sys.stderr.write(f'Invalid name: {err}\n')
-                    sys.stderr.flush()
-                    _wait_for_key()
-                    continue
-                if side == 'local':
-                    try:
-                        os.rename(os.path.join(local_cwd, old_name), os.path.join(local_cwd, new_name))
-                    except OSError as err:
-                        sys.stderr.write(f'Rename failed: {err}\n')
-                        sys.stderr.flush()
-                        _wait_for_key()
-                        continue
-                    local_entries = None
-                else:
-                    src = join_remote(remote_cwd, old_name)
-                    dst = join_remote(remote_cwd, new_name)
-                    ok, _, err = _remote_run(kssh_argv, ['mv', '-n', '--', src, dst], control_path)
-                    if not ok:
-                        sys.stderr.write(f'Remote rename failed: {err or dst}\n')
-                        sys.stderr.flush()
-                        _wait_for_key()
-                        continue
-                    remote_entries = None
-                status_msg = f'Renamed {old_name} -> {new_name}'
+                ok, msg = _handle_rename(side, cur_cwd, labels[0], kssh_argv, control_path)
+                if ok:
+                    if side == 'local':
+                        local_entries = None
+                    else:
+                        remote_entries = None
+                    status_msg = msg
                 continue
             if key == 'ctrl-d':
-                targets = [item for item in labels if item != '..']
-                if not targets:
-                    continue
-                has_dir = any(t.endswith('/') for t in targets)
-                require_word = len(targets) > 1 or has_dir
-                if side == 'local' and len(targets) == 1 and targets[0].endswith('/'):
-                    try:
-                        require_word = bool(os.listdir(os.path.join(local_cwd, targets[0].rstrip('/'))))
-                    except OSError:
-                        require_word = True
-                items_str = ', '.join(targets)
-                if require_word:
-                    ans = _prompt_line(f'Delete ({len(targets)}) {items_str} on {side}? Type DELETE to confirm: ')
-                    if ans != 'DELETE':
-                        continue
-                else:
-                    ans = _prompt_line(f'Delete {items_str} on {side}? [y/N] ')
-                    if ans is None or ans.strip().lower() not in ('y', 'yes'):
-                        continue
-                if side == 'local':
-                    import shutil as _shutil
-                    for item in targets:
-                        path = os.path.join(local_cwd, item.rstrip('/'))
-                        try:
-                            if os.path.isdir(path) and not os.path.islink(path):
-                                _shutil.rmtree(path)
-                            else:
-                                os.unlink(path)
-                        except OSError as err:
-                            sys.stderr.write(f'Delete failed ({item}): {err}\n')
-                            sys.stderr.flush()
-                            _wait_for_key()
-                    local_entries = None
-                else:
-                    paths = [join_remote(remote_cwd, item) for item in targets]
-                    ok, _, err = _remote_run(kssh_argv, ['rm', '-rf', '--', *paths], control_path)
-                    if not ok:
-                        sys.stderr.write(f'Remote delete failed: {err}\n')
-                        sys.stderr.flush()
-                        _wait_for_key()
-                        continue
-                    remote_entries = None
-                status_msg = f'Deleted {len(targets)} item(s) on {side}'
+                ok, msg = _handle_delete(side, cur_cwd, labels, kssh_argv, control_path)
+                if ok:
+                    if side == 'local':
+                        local_entries = None
+                    else:
+                        remote_entries = None
+                    status_msg = msg
                 continue
             if key == 'ctrl-n':
-                raw_name = _prompt_line(f'New {side} directory (relative to {cur_display}): ')
-                if raw_name is None:
-                    continue
-                try:
-                    rel = validate_mkdir_name(raw_name)
-                except ValueError as err:
-                    sys.stderr.write(f'Invalid directory name: {err}\n')
-                    sys.stderr.flush()
-                    _wait_for_key()
-                    continue
-                if side == 'local':
-                    target = os.path.join(local_cwd, rel)
-                    try:
-                        os.makedirs(target, exist_ok=True)
-                    except OSError as err:
-                        sys.stderr.write(f'mkdir failed: {err}\n')
+                if side == 'remote' and not remote_cwd.startswith('/'):
+                    home, err = _resolve_remote_home(kssh_argv, control_path)
+                    if home is None:
+                        sys.stderr.write(f'Remote error: {err}\n')
                         sys.stderr.flush()
                         _wait_for_key()
                         continue
-                    local_entries = None
-                else:
-                    if not remote_cwd.startswith('/'):
-                        home, err = _resolve_remote_home(kssh_argv, control_path)
-                        if home is None:
-                            sys.stderr.write(f'Remote error: {err}\n')
-                            sys.stderr.flush()
-                            _wait_for_key()
-                            continue
-                        remote_home = home
-                        remote_cwd = home
-                    target = join_remote(remote_cwd, rel)
-                    ok, _, err = _remote_run(
-                        kssh_argv, ['mkdir', '-p', '--', target], control_path
-                    )
-                    if not ok:
-                        sys.stderr.write(f'Remote mkdir failed: {err or target}\n')
-                        sys.stderr.flush()
-                        _wait_for_key()
-                        continue
-                    remote_entries = None
-                status_msg = f'Created {rel}/'
+                    remote_home = home
+                    remote_cwd = home
+                    cur_cwd = home
+                ok, msg = _handle_mkdir(side, cur_cwd, cur_display, kssh_argv, control_path)
+                if ok:
+                    if side == 'local':
+                        local_entries = None
+                    else:
+                        remote_entries = None
+                    status_msg = msg
                 continue
 
             selected_for_transfer: list[str] | None = None
@@ -595,29 +698,12 @@ def run_overlay(payload: dict[str, Any]) -> int:
             if not selected_for_transfer:
                 continue
 
-            if side == 'remote':
-                direction = 'download'
-                srcs = [join_remote(remote_cwd, item) for item in selected_for_transfer]
-                dest = os.path.abspath(local_cwd)
-            else:
-                direction = 'upload'
-                if not remote_cwd.startswith('/'):
-                    home, err = _resolve_remote_home(kssh_argv, control_path)
-                    if home is None:
-                        sys.stderr.write(f'Remote error: {err}\n')
-                        sys.stderr.flush()
-                        _wait_for_key()
-                        continue
-                    remote_home = home
-                    remote_cwd = home
-                base_local = os.path.abspath(local_cwd)
-                srcs = [
-                    os.path.normpath(os.path.join(base_local, item.rstrip('/')))
-                    for item in selected_for_transfer
-                ]
-                dest = remote_cwd
-
-            cmd = transfer_cmd(kssh_argv, direction, srcs, dest)
+            req = _build_transfer_request(
+                side, local_cwd, remote_cwd, remote_home, selected_for_transfer, kssh_argv, control_path
+            )
+            if req is None:
+                continue
+            direction, srcs, dest, cmd, remote_cwd, remote_home = req
             if key == 'ctrl-y':
                 cmd_str = shlex.join(cmd)
                 sys.stderr.write(f'{osc52_copy(cmd_str)}\nDry-run command (copied via OSC 52):\n  {cmd_str}\n')
@@ -631,24 +717,13 @@ def run_overlay(payload: dict[str, Any]) -> int:
             if not _confirm_transfer(direction, srcs, dest, cmd, total_size=total_size):
                 continue
 
-            proc = subprocess.run(cmd)
-            if proc.returncode == 0:
+            ok, msg = _execute_transfer(cmd, direction, len(selected_for_transfer))
+            if ok:
                 if direction == 'download':
                     local_entries = None
-                    status_msg = f'Transferred {len(selected_for_transfer)} item(s) -> local'
                 else:
                     remote_entries = None
-                    status_msg = f'Transferred {len(selected_for_transfer)} item(s) -> remote'
-                continue
-            if proc.returncode == 127:
-                sys.stderr.write(
-                    "Error: remote 'kitten' was not found on PATH (exit 127).\n"
-                    "Check kitty's 'remote_kitty' option in ssh.conf (set 'remote_kitty yes' or 'if-needed').\n"
-                )
-            else:
-                sys.stderr.write(f'Transfer failed with exit status {proc.returncode}.\n')
-            sys.stderr.flush()
-            _wait_for_key('Press any key to continue...')
+                status_msg = msg
             continue
     finally:
         try:

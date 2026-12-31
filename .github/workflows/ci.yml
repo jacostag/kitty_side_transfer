@@ -14,15 +14,20 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  ACTIONLINT_VERSION: "1.7.12"
+  ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+
 jobs:
   lint-and-test:
     name: Lint & Test
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
 
       - name: Compile Python modules
-        run: python3 -m py_compile side_transfer*.py
+        run: python3 -m py_compile side_transfer*.py tests/*.py
 
       - name: Run unit tests
         run: python3 -m unittest discover -s tests
@@ -40,8 +45,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
-          ./actionlint
+          ARCHIVE="${RUNNER_TEMP}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" -o "${ARCHIVE}"
+          printf '%s  %s\n' "${ACTIONLINT_SHA256}" "${ARCHIVE}" | sha256sum -c -
+          tar -xz -C "${RUNNER_TEMP}" -f "${ARCHIVE}" actionlint
+          "${RUNNER_TEMP}/actionlint"
 
       - name: Validate YAML manifests
         shell: bash

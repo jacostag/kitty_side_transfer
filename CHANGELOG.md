@@ -2,6 +2,14 @@
 
 All notable user-facing changes to `kitty-side-transfer` are documented here.
 
+## [v0.2.1] - 2026-12-31
+
+- Homebrew formula now installs `LICENSE` alongside `README.md`.
+- Nix flake trims `VERSION` cleanly across line endings and adds `actionlint` to the dev shell.
+- Documented `Python >= 3.10` requirement in `README.md`.
+- Hardened CI and release workflows with pinned, SHA256-verified `actionlint` and `nfpm`, job timeouts, preflight release-exists checks, and broader smoke tests for portable tarball, `.deb`, and `.rpm` packages.
+- Refactored overlay action handlers and added unit tests covering UI helpers, setup/tarball shell scripts, and release manifest consistency.
+
 ## [v0.2.0] - 2026-12-29
 
 - Shortened home directory prefixes to `~` in headers and preview labels, with dimmed file sizes, colored directories, and colored `[REMOTE]` / `[LOCAL]` badges.

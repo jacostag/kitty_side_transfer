@@ -14,7 +14,7 @@
         "aarch64-darwin"
       ];
       forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
-      version = nixpkgs.lib.removeSuffix "\n" (builtins.readFile ./VERSION);
+      version = nixpkgs.lib.trim (builtins.readFile ./VERSION);
     in
     {
       packages = forAllSystems (system:
@@ -69,6 +69,7 @@
               python3
               fzf
               shellcheck
+              actionlint
             ];
           };
         });
